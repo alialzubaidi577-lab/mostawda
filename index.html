@@ -1657,11 +1657,13 @@ document.addEventListener('input',e=>{const t=e.target;if(!t.classList?.contains
   const before=v.slice(0,pos).replace(/[^\d]/g,'').length;
   const d=v.replace(/[^\d]/g,'').slice(0,8);let o=d;
   const sepTyped=/[\/\-.]/.test(v);
-  if(sepTyped){const ps=v.split(/[^\d]+/).filter(Boolean);o=ps.map((p,i)=>i===2?p.slice(0,4):p.slice(0,2)).join('/')+(/[\/\-.]$/.test(v)&&ps.length<3?'/':'')}
+  if(sepTyped){const ps=v.split(/[^\d]+/).filter(Boolean);if(ps.length===2&&ps[1].length>2)o=ps[0].slice(0,2)+'/'+ps[1].slice(0,2)+'/'+ps[1].slice(2,6);else o=ps.map((p,i)=>i===2?p.slice(0,4):p.slice(0,2)).join('/')+(/[\/\-.]$/.test(v)&&ps.length<3?'/':'')}
   else if(d.length>4)o=d.slice(0,2)+'/'+d.slice(2,4)+'/'+d.slice(4);else if(d.length>2)o=d.slice(0,2)+'/'+d.slice(2);
   if(o===t.value)return;
   t.value=o;
+  // typing at the end: keep the caret at the end, so the next digit never lands before an auto-inserted /
   let c=0,n=0;while(c<o.length&&n<before){if(/\d/.test(o[c]))n++;c++}
+  if(pos>=v.length)c=o.length;
   try{t.setSelectionRange(c,c)}catch(_){}
 });
 document.addEventListener('focusout',e=>{const t=e.target;if(!t.classList?.contains('dfield')||!t.value)return;const v=parseD(t.value);if(v)t.value=toDisp(v);t.classList.toggle('bad',v===null)});
@@ -4312,16 +4314,19 @@ function askDelReason(title,what){return new Promise(res=>{
   ok.onclick=()=>{const v=inp.value.trim();if(v)done(v)};
   setTimeout(()=>inp.focus(),50);
 })}
+// التاريخ القريب المكرر (نفس الصنف والتاريخ والكمية): ما ينحفظ مرة ثانية، بدون تنبيه
+const nearKey=d=>(d&&(d.type==='near'||d.type==='nearx'))?[d.type,String(d.item),String(d.expiry),String(d.cartons??d.qty)].join('|'):null;
+const nearKeys=()=>{const m=new Map();for(const e of entries){const k=nearKey(e);if(k&&!m.has(k))m.set(k,e.id)}return m};
 const store={
-  async add(c,d){if(db){const r=await db.collection(c).add(d);return r.id}const id='l'+Date.now()+Math.round(Math.random()*1e6);local[c].unshift({id,...d});localChanged(c);return id},
+  async add(c,d){if(c==='entries'){const k=nearKey(d),ex=k&&nearKeys().get(k);if(ex)return ex}if(db){const r=await db.collection(c).add(d);return r.id}const id='l'+Date.now()+Math.round(Math.random()*1e6);local[c].unshift({id,...d});localChanged(c);return id},
   async set(c,id,d){if(db)return db.collection(c).doc(id).set(d);local[c]=local[c].filter(x=>x.id!==id);local[c].unshift({id,...d});localChanged(c)},
   async update(c,id,p){if(AUD_COLS.has(c)&&!Object.keys(p).every(k=>AUD_SKIP.has(k))){const b=findDoc(c,id);if(b){const before={};for(const k in p)before[k]=b[k]??null;try{await store.add('audit',{kind:'edit',col:c,docId:id,before,after:p,what:audWhat(c,{...b,...p}),owner:b.by||'',by:myId||'',at:Date.now()})}catch(_){}}}
     if(db)return db.collection(c).doc(id).update(p);const x=local[c].find(y=>y.id===id);if(x)Object.assign(x,p);localChanged(c)},
   // several writes in one commit (one round trip); local mode applies them in order and redraws once
   async batch(ops){ops=(ops||[]).filter(Boolean);if(!ops.length)return;
-    const gid=()=>'g'+Date.now().toString(36)+Math.random().toString(36).slice(2,9);const full=[];
+    const gid=()=>'g'+Date.now().toString(36)+Math.random().toString(36).slice(2,9);const full=[];const haveNear=nearKeys();
     for(const o of ops){
-      if(o.k==='add'){full.push({k:'set',c:o.c,id:o.id||gid(),d:o.d});continue}
+      if(o.k==='add'){if(o.c==='entries'){const k=nearKey(o.d);if(k){if(haveNear.has(k))continue;haveNear.set(k,'batch')}}full.push({k:'set',c:o.c,id:o.id||gid(),d:o.d});continue}
       if(o.k==='upd'&&AUD_COLS.has(o.c)&&!Object.keys(o.p).every(k=>AUD_SKIP.has(k))){const b=findDoc(o.c,o.id);if(b){const before={};for(const k in o.p)before[k]=b[k]??null;full.push({k:'set',c:'audit',id:gid(),d:{kind:'edit',col:o.c,docId:o.id,before,after:o.p,what:audWhat(o.c,{...b,...o.p}),owner:b.by||'',by:myId||'',at:Date.now()}})}}
       if(o.k==='del'&&!o.quiet&&AUD_COLS.has(o.c)){const b=findDoc(o.c,o.id);if(b){const {id:_x,...data}=b;full.push({k:'set',c:'audit',id:gid(),d:{kind:'del',col:o.c,docId:o.id,data,what:audWhat(o.c,b),reason:String(o.why||'').trim(),owner:b.by||'',by:myId||'',at:Date.now()}})}}
       full.push(o)}
